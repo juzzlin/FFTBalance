@@ -20,11 +20,14 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+
 #ifndef FFTBALANCE_HPP
 #define FFTBALANCE_HPP
 
-#include <fftw3.h>
 #include <sndfile.h>
+
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,41 +42,83 @@ struct Band
 class FFTBalance
 {
 public:
-    FFTBalance(int numBands, double maxBoostDb, double maxCutDb);
-    ~FFTBalance();
+    using SampleVector = std::vector<double>;
+
+    struct AudioData
+    {
+        //! Channel average of every frame.
+        SampleVector monoData;
+        //! Interleaved samples as read from the file.
+        SampleVector fullBuffer;
+        SF_INFO info {};
+    };
+
+    //! First and last frame (inclusive) that are not silent.
+    using FrameRange = std::pair<size_t, size_t>;
+
+    struct GainResult
+    {
+        SampleVector gains;
+        double inputOverallAmp { 0.0 };
+        double refOverallAmp { 0.0 };
+        double levelMatchFactor { 1.0 };
+        double amplitudeFloor { 0.0 };
+    };
+
+    //! Long enough to resolve the lowest bands: at 44.1 kHz this is about 2.7 Hz per bin.
+    static constexpr size_t AnalysisFrameSize { 16384 };
+    //! Shorter than the analysis frame to keep the time smearing of the EQ small.
+    static constexpr size_t EqFrameSize { 8192 };
+    //! Analysis frames quieter than this (RMS, dBFS) are ignored so that silence, fades and
+    //! quiet intros don't drag the measured spectrum down.
+    static constexpr double SilenceGateDb { -40.0 };
+    //! Samples at or below this are considered digital silence.
+    static constexpr double SilenceThreshold { 1e-9 };
+
+    FFTBalance(int bandCount, double maxBoostDb, double maxCutDb);
 
     void loadTracks(const std::string & infile, const std::string & reffile);
+    void setTracks(AudioData input, AudioData reference);
+
+    //! Analyzes the tracks, applies the EQ and returns the interleaved output.
+    SampleVector process();
     void processAndWrite(const std::string & outfile);
 
-private:
-    // Helper functions
-    using SampleVector = std::vector<double>;
-    struct InputData
-    {
-        SampleVector monoData;
-        SampleVector fullBuffer;
-        SF_INFO info;
-    };
-    InputData readFile(const std::string & filepath) const;
-    std::vector<Band> generateBands(double samplerate, size_t bandCount) const;
-    double getBandCenterFrequency(double low, double high) const;
-    std::pair<size_t, size_t> bandBinRange(size_t bandIndex, size_t chunkSize) const;
-    size_t freqToBin(double frequency, double samplerate, size_t binCount) const;
-    SampleVector calculateBandAmp(const SampleVector & monoData, const std::vector<Band> & bands, size_t firstNonZeroFrame, size_t lastNonZeroFrame) const;
-    void calculateGains();
+    const std::vector<Band> & bands() const;
+    const SampleVector & gains() const;
+    double outputScale() const;
 
-    // Member variables
+    static AudioData readFile(const std::string & filepath);
+    static void writeFile(const std::string & filepath, const SampleVector & interleaved, const SF_INFO & info);
+    static AudioData makeAudioData(SampleVector interleaved, int channelCount, int samplerate);
+
+    static std::vector<Band> generateBands(double samplerate, size_t bandCount);
+    static double getBandCenterFrequency(double low, double high);
+    static size_t freqToBin(double frequency, double samplerate, size_t frameSize);
+    //! Half-open bin range [first, second) of the given band. Adjacent bands never share a bin.
+    static std::pair<size_t, size_t> bandBinRange(const std::vector<Band> & bands, size_t bandIndex, double samplerate, size_t frameSize);
+
+    static std::optional<FrameRange> findNonSilentRange(const SampleVector & interleaved, size_t channelCount);
+
+    //! Average RMS magnitude of every band over the frames that pass the silence gate.
+    static SampleVector calculateBandAmplitudes(const SampleVector & monoData, double samplerate, const std::vector<Band> & bands);
+
+    static GainResult calculateGains(const SampleVector & inputBandAmp, const SampleVector & refBandAmp, double maxBoostDb, double maxCutDb);
+
+    //! Applies the band gains to a single channel using Weighted Overlap-Add. Output has the same length.
+    static SampleVector applyEq(const SampleVector & channelData, double samplerate, const std::vector<Band> & bands, const SampleVector & gains);
+
+private:
     int m_bandCount;
     double m_maxBoostDb;
     double m_maxCutDb;
 
-    InputData m_inputData;
-    InputData m_referenceData;
+    AudioData m_inputData;
+    AudioData m_referenceData;
 
     std::vector<Band> m_bands;
-    SampleVector m_inputBandAmp;
-    SampleVector m_refBandAmp;
     SampleVector m_gains;
+    double m_outputScale { 1.0 };
 };
 
 #endif // FFTBALANCE_HPP

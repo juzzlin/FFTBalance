@@ -20,60 +20,91 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+
 #include "application.hpp"
 #include "fft_balance.hpp"
+
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
-#include <vector>
+
+namespace {
+
+template<typename T, typename Parser>
+T parseNumber(const std::string & text, Parser parser)
+{
+    size_t parsedLength = 0;
+    T value {};
+    try {
+        value = parser(text, &parsedLength);
+    } catch (const std::exception &) {
+        throw std::runtime_error("Invalid numeric argument: '" + text + "'");
+    }
+    if (parsedLength != text.size()) {
+        throw std::runtime_error("Invalid numeric argument: '" + text + "'");
+    }
+    return value;
+}
+
+int parseInt(const std::string & text)
+{
+    return parseNumber<int>(text, [](const std::string & s, size_t * pos) { return std::stoi(s, pos); });
+}
+
+double parseDouble(const std::string & text)
+{
+    return parseNumber<double>(text, [](const std::string & s, size_t * pos) { return std::stod(s, pos); });
+}
+
+} // namespace
 
 Application::Application(int argc, char ** argv)
-  : m_numBands { 8 }
-  , m_maxBoostDb { 3.0 }
-  , m_maxCutDb { 3.0 }
+  : Application { std::vector<std::string> { argv, argv + argc } }
 {
-    const std::vector<std::string> args { argv, argv + argc };
-    if (argc < 4 || argc > 7) {
-        printUsage(args.at(0));
+}
+
+Application::Application(const std::vector<std::string> & args)
+{
+    if (args.size() < 4 || args.size() > 7) {
+        printUsage(args.empty() ? "fft_balance" : args.at(0));
         throw std::runtime_error("Invalid number of arguments.");
     }
 
-    try {
-        m_inFile = args.at(1);
-        m_refFile = args.at(2);
-        m_outFile = args.at(3);
+    m_settings.inFile = args.at(1);
+    m_settings.refFile = args.at(2);
+    m_settings.outFile = args.at(3);
 
-        if (argc >= 5) {
-            m_numBands = std::stoi(args.at(4));
-            if (m_numBands < 2 || m_numBands > 30) {
-                std::cerr << "Warning: Number of bands should be between 2 and 30. Using default 8." << std::endl;
-                m_numBands = 8;
-            }
+    if (args.size() >= 5) {
+        m_settings.bandCount = parseInt(args.at(4));
+        if (m_settings.bandCount < 2 || m_settings.bandCount > 30) {
+            std::cerr << "Warning: Number of bands should be between 2 and 30. Using default 8." << std::endl;
+            m_settings.bandCount = 8;
         }
+    }
 
-        if (argc >= 6) {
-            m_maxBoostDb = std::stod(args.at(5));
-            if (m_maxBoostDb < 0.0) {
-                std::cerr << "Warning: Max boost dB cannot be negative. Using default 3.0." << std::endl;
-                m_maxBoostDb = 3.0;
-            }
+    if (args.size() >= 6) {
+        m_settings.maxBoostDb = parseDouble(args.at(5));
+        if (m_settings.maxBoostDb < 0.0) {
+            std::cerr << "Warning: Max boost dB cannot be negative. Using default 3.0." << std::endl;
+            m_settings.maxBoostDb = 3.0;
         }
+    }
 
-        if (argc == 7) {
-            m_maxCutDb = std::stod(args.at(6));
-            if (m_maxCutDb < 0.0) {
-                std::cerr << "Warning: Max cut dB cannot be negative. Using default 3.0." << std::endl;
-                m_maxCutDb = 3.0;
-            }
+    if (args.size() == 7) {
+        m_settings.maxCutDb = parseDouble(args.at(6));
+        if (m_settings.maxCutDb < 0.0) {
+            std::cerr << "Warning: Max cut dB cannot be negative. Using default 3.0." << std::endl;
+            m_settings.maxCutDb = 3.0;
         }
-    } catch (const std::out_of_range &) {
-        printUsage(args.at(0));
-        throw std::runtime_error("Missing arguments.");
-    } catch (const std::exception &) {
-        throw std::runtime_error("Invalid numeric argument provided for optional parameters.");
     }
 }
 
-void Application::printUsage(const std::string applicationName) const
+const Application::Settings & Application::settings() const
+{
+    return m_settings;
+}
+
+void Application::printUsage(const std::string & applicationName) const
 {
     std::cout << "Usage: " << applicationName << " input.wav reference.wav output.wav [num_bands (default 8)] "
                                                  "[max_boost_db (default 3.0)] [max_cut_db (default 3.0)]"
@@ -84,8 +115,8 @@ void Application::printUsage(const std::string applicationName) const
 
 int Application::run()
 {
-    FFTBalance balancer { m_numBands, m_maxBoostDb, m_maxCutDb };
-    balancer.loadTracks(m_inFile, m_refFile);
-    balancer.processAndWrite(m_outFile);
+    FFTBalance balancer { m_settings.bandCount, m_settings.maxBoostDb, m_settings.maxCutDb };
+    balancer.loadTracks(m_settings.inFile, m_settings.refFile);
+    balancer.processAndWrite(m_settings.outFile);
     return EXIT_SUCCESS;
 }

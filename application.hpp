@@ -20,29 +20,37 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+
 #ifndef APPLICATION_HPP
 #define APPLICATION_HPP
 
 #include <string>
+#include <vector>
 
 class Application
 {
 public:
+    struct Settings
+    {
+        std::string inFile;
+        std::string refFile;
+        std::string outFile;
+        int bandCount { 8 };
+        double maxBoostDb { 3.0 };
+        double maxCutDb { 3.0 };
+    };
+
     Application(int argc, char ** argv);
+    explicit Application(const std::vector<std::string> & args);
+
+    const Settings & settings() const;
 
     int run();
 
 private:
-    void printUsage(const std::string applicationName) const;
+    void printUsage(const std::string & applicationName) const;
 
-    std::string m_inFile;
-    std::string m_refFile;
-    std::string m_outFile;
-
-    int m_numBands;
-
-    double m_maxBoostDb;
-    double m_maxCutDb;
+    Settings m_settings;
 };
 
 #endif // APPLICATION_HPP
