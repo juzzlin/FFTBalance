@@ -109,8 +109,8 @@ void FFTBalance::processAndWrite(const std::string & outfile)
         }
     }
 
-    m_inputBandAmp = calculateBandAmp(m_inputData.monoData, m_inputData.info, m_bands, inputFirstNonZeroFrame, inputLastNonZeroFrame);
-    m_refBandAmp = calculateBandAmp(m_referenceData.monoData, m_referenceData.info, m_bands, refFirstNonZeroFrame, refLastNonZeroFrame);
+    m_inputBandAmp = calculateBandAmp(m_inputData.monoData, m_bands, inputFirstNonZeroFrame, inputLastNonZeroFrame);
+    m_refBandAmp = calculateBandAmp(m_referenceData.monoData, m_bands, refFirstNonZeroFrame, refLastNonZeroFrame);
 
     std::cout << "Spectral analysis complete. Calculating gains..." << std::endl;
     calculateGains();
@@ -126,72 +126,64 @@ void FFTBalance::processAndWrite(const std::string & outfile)
             processedChannels[channelIndex][frameIndex] = m_inputData.fullBuffer[frameIndex * channelCount + channelIndex];
         }
 
-        // Process the non-silent part using Weighted Overlap-Add (WOLA)
+        // Process the non-silent part using Weighted Overlap-Add (WOLA).
+        // A periodic sqrt-Hann (sine) window is used for both analysis and synthesis:
+        // with 50% overlap the squared windows sum exactly to one, so no normalization is needed.
+        // The data is padded with one hop of zeros at both ends so that every real sample is
+        // covered by two overlapping windows. Otherwise the first/last samples would only be
+        // covered by the near-zero tail of a single window, which causes a loud pop (issue #1).
         const size_t nonSilentFrameCount = inputLastNonZeroFrame - inputFirstNonZeroFrame + 1;
         if (nonSilentFrameCount > 0) {
             const size_t chunkSize = 8192;
             const size_t hopSize = chunkSize / 2;
             SampleVector window(chunkSize);
             for (size_t i = 0; i < chunkSize; ++i) {
-                window[i] = 0.5 * (1.0 - std::cos(2.0 * M_PI * i / (chunkSize - 1)));
+                window[i] = std::sin(M_PI * static_cast<double>(i) / static_cast<double>(chunkSize));
             }
 
-            SampleVector nonSilentData(nonSilentFrameCount);
+            const size_t padding = hopSize;
+            const size_t numChunks = (nonSilentFrameCount + padding + hopSize - 1) / hopSize;
+            const size_t paddedSize = (numChunks - 1) * hopSize + chunkSize;
+
+            SampleVector paddedData(paddedSize, 0.0);
             for (size_t i = 0; i < nonSilentFrameCount; ++i) {
-                nonSilentData[i] = m_inputData.fullBuffer[(inputFirstNonZeroFrame + i) * channelCount + channelIndex];
+                paddedData[padding + i] = m_inputData.fullBuffer[(inputFirstNonZeroFrame + i) * channelCount + channelIndex];
             }
 
-            size_t numChunks = (nonSilentFrameCount > 0) ? 1 + (nonSilentFrameCount - 1) / hopSize : 0;
-            size_t paddedSize = (numChunks > 0) ? (numChunks - 1) * hopSize + chunkSize : 0;
-            nonSilentData.resize(paddedSize, 0.0);
+            SampleVector processedPaddedData(paddedSize, 0.0);
+            SampleVector chunk(chunkSize);
+            auto * fftChannel = reinterpret_cast<fftw_complex *>(fftw_malloc(sizeof(fftw_complex) * (chunkSize / 2 + 1)));
+            auto forwardPlan = fftw_plan_dft_r2c_1d(chunkSize, chunk.data(), fftChannel, FFTW_ESTIMATE);
+            auto backwardPlan = fftw_plan_dft_c2r_1d(chunkSize, fftChannel, chunk.data(), FFTW_ESTIMATE);
 
-            SampleVector processedNonSilentData(paddedSize, 0.0);
-            SampleVector windowSum(paddedSize, 0.0);
-
-            size_t currentPos = 0;
-            while (currentPos + chunkSize <= paddedSize) {
-                SampleVector chunk(chunkSize);
+            for (size_t currentPos = 0; currentPos + chunkSize <= paddedSize; currentPos += hopSize) {
                 for (size_t i = 0; i < chunkSize; ++i) {
-                    chunk[i] = nonSilentData[currentPos + i] * window[i];
+                    chunk[i] = paddedData[currentPos + i] * window[i];
                 }
 
-                auto * fftChannel = reinterpret_cast<fftw_complex *>(fftw_malloc(sizeof(fftw_complex) * (chunkSize / 2 + 1)));
-                auto forwardPlan = fftw_plan_dft_r2c_1d(chunkSize, chunk.data(), fftChannel, FFTW_ESTIMATE);
                 fftw_execute(forwardPlan);
 
                 for (size_t b = 0; b < m_bands.size(); ++b) {
-                    const auto G = m_gains[b];
-                    size_t start = freqToBin(m_bands[b].low, m_inputData.info.samplerate, chunkSize);
-                    size_t end = freqToBin(m_bands[b].high, m_inputData.info.samplerate, chunkSize);
-                    end = std::min(end, chunkSize / 2);
-                    if (start < end) {
-                        for (size_t k = start; k <= end; ++k) {
-                            fftChannel[k][0] *= G;
-                            fftChannel[k][1] *= G;
-                        }
+                    const auto [start, end] = bandBinRange(b, chunkSize);
+                    for (size_t k = start; k < end; ++k) {
+                        fftChannel[k][0] *= m_gains[b];
+                        fftChannel[k][1] *= m_gains[b];
                     }
                 }
 
-                auto backwardPlan = fftw_plan_dft_c2r_1d(chunkSize, fftChannel, chunk.data(), FFTW_ESTIMATE);
                 fftw_execute(backwardPlan);
 
                 for (size_t i = 0; i < chunkSize; ++i) {
-                    processedNonSilentData[currentPos + i] += (chunk[i] / chunkSize) * window[i];
-                    windowSum[currentPos + i] += window[i] * window[i];
+                    processedPaddedData[currentPos + i] += (chunk[i] / chunkSize) * window[i];
                 }
-
-                fftw_destroy_plan(forwardPlan);
-                fftw_destroy_plan(backwardPlan);
-                fftw_free(fftChannel);
-
-                currentPos += hopSize;
             }
 
+            fftw_destroy_plan(forwardPlan);
+            fftw_destroy_plan(backwardPlan);
+            fftw_free(fftChannel);
+
             for (size_t i = 0; i < nonSilentFrameCount; ++i) {
-                if (windowSum[i] > 1e-9) {
-                    processedNonSilentData[i] /= windowSum[i];
-                }
-                processedChannels[channelIndex][inputFirstNonZeroFrame + i] = processedNonSilentData[i];
+                processedChannels[channelIndex][inputFirstNonZeroFrame + i] = processedPaddedData[padding + i];
             }
         }
 
@@ -332,9 +324,23 @@ size_t FFTBalance::freqToBin(double frequency, double samplerate, size_t binCoun
     }
 }
 
+std::pair<size_t, size_t> FFTBalance::bandBinRange(size_t bandIndex, size_t chunkSize) const
+{
+    // Half-open range [start, end) so that adjacent bands never share a bin.
+    // The last band is inclusive of its upper edge.
+    const auto & band = m_bands.at(bandIndex);
+    const size_t maxBin = chunkSize / 2;
+    const size_t start = std::min(freqToBin(band.low, m_inputData.info.samplerate, chunkSize), maxBin + 1);
+    size_t end = freqToBin(band.high, m_inputData.info.samplerate, chunkSize);
+    if (bandIndex == m_bands.size() - 1) {
+        end++;
+    }
+    end = std::min(end, maxBin + 1);
+    return { start, std::max(start, end) };
+}
+
 FFTBalance::SampleVector FFTBalance::calculateBandAmp(
     const SampleVector & monoData,
-    const SF_INFO & sfinfoIn,
     const std::vector<Band> & bands,
     size_t firstNonZeroFrame,
     size_t lastNonZeroFrame) const
@@ -375,17 +381,10 @@ FFTBalance::SampleVector FFTBalance::calculateBandAmp(
         fftw_execute(forwardMono);
 
         for (size_t b = 0; b < bands.size(); ++b) {
-            const auto & band = bands[b];
-            auto startBin = freqToBin(band.low, sfinfoIn.samplerate, chunkSize);
-            auto endBin = freqToBin(band.high, sfinfoIn.samplerate, chunkSize);
-            endBin = std::min(endBin, chunkSize / 2);
-
+            const auto [startBin, endBin] = bandBinRange(b, chunkSize);
             double sumSqMag = 0.0;
-            if (startBin < endBin) {
-                for (size_t k = startBin; k <= endBin; ++k) {
-                    const double magSq = fftMono[k][0] * fftMono[k][0] + fftMono[k][1] * fftMono[k][1];
-                    sumSqMag += magSq;
-                }
+            for (size_t k = startBin; k < endBin; ++k) {
+                sumSqMag += fftMono[k][0] * fftMono[k][0] + fftMono[k][1] * fftMono[k][1];
             }
             bandAmpsSum[b] += std::sqrt(sumSqMag);
         }

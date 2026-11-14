@@ -26,6 +26,7 @@
 #include <fftw3.h>
 #include <sndfile.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct Band
@@ -56,8 +57,9 @@ private:
     InputData readFile(const std::string & filepath) const;
     std::vector<Band> generateBands(double samplerate, size_t bandCount) const;
     double getBandCenterFrequency(double low, double high) const;
+    std::pair<size_t, size_t> bandBinRange(size_t bandIndex, size_t chunkSize) const;
     size_t freqToBin(double frequency, double samplerate, size_t binCount) const;
-    SampleVector calculateBandAmp(const SampleVector & monoData, const SF_INFO & sfinfoIn, const std::vector<Band> & bands, size_t firstNonZeroFrame, size_t lastNonZeroFrame) const;
+    SampleVector calculateBandAmp(const SampleVector & monoData, const std::vector<Band> & bands, size_t firstNonZeroFrame, size_t lastNonZeroFrame) const;
     void calculateGains();
 
     // Member variables
