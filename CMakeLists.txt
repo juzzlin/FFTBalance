@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(BUILD_TESTS "Build unit tests" ON)
+
 # Use pkg-config to find libsndfile and fftw3
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SNDFILE REQUIRED sndfile)
@@ -36,3 +38,8 @@ target_compile_options(${BINARY_NAME} PRIVATE -Wall -Wextra -O2)
 install(TARGETS ${BINARY_NAME}
     DESTINATION bin
 )
+
+if(BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

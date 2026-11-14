@@ -35,6 +35,23 @@ To build and run FFTBalance, you need the following libraries installed on your 
     ```
     This will compile the `fft_balance` executable in the `build` directory.
 
+5.  **Run the unit tests (optional):**
+    ```bash
+    ctest --output-on-failure
+    ```
+    Unit tests are built by default. Disable them with `cmake -DBUILD_TESTS=OFF ..`.
+
+## How It Works
+
+1.  Both tracks are summed to mono and analyzed with a 16384-point FFT (Hann window, 50% overlap).
+    Frames quieter than -40 dBFS RMS are ignored, so silence, fades and quiet intros don't affect the
+    measured spectrum. If the whole track is that quiet, all frames are used.
+2.  The average power of every band is calculated over the analyzed frames, giving an RMS level per band.
+3.  The reference spectrum is level-matched to the input, and the per-band gains needed to match it are
+    calculated and limited to the given maximum boost and cut.
+4.  The gains are applied with an 8192-point FFT filter using Weighted Overlap-Add (sqrt-Hann window, 50% overlap).
+5.  If the result would clip, the whole output is scaled down to just below full scale.
+
 ## Run Instructions
 
 After building, you can run the `fft_balance` executable from the `build` directory.
